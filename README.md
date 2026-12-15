@@ -3,13 +3,15 @@
 # DeepSeek-V4.1-Flash-1214 升级教程
 
 **从 1017 平滑升级到 1214 —— 4× DGX Spark TP4 环网 · pico-dgx-ds4**
-**权重零改 · 引擎不重编译 · 可 1 分钟回滚**
+**权重零改 · 引擎不重编译 · 1 分钟回滚**
 
 [![Model](https://img.shields.io/badge/🤗%20Model-DeepSeek--V4.1--Flash--1214-blue)](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
 [![Previous](https://img.shields.io/badge/Previous-DeepSeek--V4.1--Flash--1017-lightgrey)](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
 [![Platform](https://img.shields.io/badge/Platform-4%C3%97%20DGX%20Spark%20GB10-76b900)](https://www.nvidia.com/en-us/products/workstations/dgx-spark/)
 [![Stack](https://img.shields.io/badge/Stack-pico--dgx--ds4-8a2be2)](https://github.com/Picom-code/pico-dgx-ds4)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey)](LICENSE)
+
+### 🌐 **[Switch to English](README.en.md)**
 
 </div>
 
@@ -18,6 +20,7 @@
 ## 📑 目录
 
 - [这个教程解决什么问题](#what)
+- [实测数据速览](#data)
 - [先说结论：升级要做什么](#tldr)
 - [第 1 步：核验同架构（决定要不要重编译引擎）](#step1)
 - [第 2 步：下载 475 GiB 权重](#step2)
@@ -25,7 +28,9 @@
 - [第 4 步：重打 Engram 分片](#step4)
 - [第 5 步：分发 + 切 fleet](#step5)
 - [第 6 步：前端编码切到 1214（含安全分词）](#step6)
-- [第 7 步：启动 + 验收 + 性能对比](#step7)
+- [第 7 步：启动 + 验收](#step7)
+- [从零部署（全新集群）](#fromzero)
+- [给 Agent 用的安装 Skill（升级 / 从零 两个）](#agent)
 - [回滚](#rollback)
 - [踩坑清单](#pitfalls)
 - [升级检查清单](#checklist)
@@ -48,10 +53,77 @@
 
 本教程记录在一套已经在跑 1017 的 **4× DGX Spark（GB10）无交换机 ConnectX-7 环网、TP4、
 pico-dgx-ds4 引擎 + dsfront 前端** 上，把它原地升到 1214 的完整过程：
-要改什么、哪些不用改、实测数据、以及我们踩过的全部坑。
+要改什么、哪些不用改、实测数据、以及踩过的全部坑。
 
-> 如果你的集群是 vLLM / SGLang / MiaAI-Lab kit，这套"权重 + Engram + 编码"的流程同样适用，
+> 如果你用的是 vLLM / SGLang / MiaAI-Lab kit，这套「权重 + Engram + 编码」的流程同样适用，
 > 只是引擎侧的启动参数由各自的栈负责。
+
+---
+
+<a name=data></a>
+## 实测数据速览（全部真机实测，2026-12-14）
+
+### 同机同 bench：1017 vs 1214
+
+decode（tok/s，两次重复）：
+
+| 提示词 | 1017 | 1214 |
+|---|---|---|
+| prose | 76.9 / 78.2 | **81.2 / 81.1** |
+| code | 117.4 / 117.1 | **122.6 / 123.0** |
+| agentic | 117.7 / 118.0 | 105.9 / 105.8 |
+| json | 158.3 / 159.8 | 157.6 / 157.6 |
+
+prefill（冷启动，tok/s）：
+
+| 长度 | 1017 | 1214 |
+|---|---|---|
+| ~1k | 3,220 (0.304 s) | 3,217 (0.304 s) |
+| ~4k | 7,204 (0.683 s) | **7,346** (0.670 s) |
+| ~16k | 8,445 (1.648 s) | 8,063 (1.726 s) |
+| ~32k | 8,951 (3.906 s) | 8,909 (3.925 s) |
+| ~64k | 9,237 (6.025 s) | 9,189 (6.056 s) |
+
+agentic 6 轮（前缀缓存开）TTFT：
+
+| 轮次 | 1017 | 1214 |
+|---|---|---|
+| 0（冷） | 1,993 ms | 1,976 ms |
+| 1 | 383 ms | 382 ms |
+| 2 | 381 ms | 365 ms |
+| 3 | 384 ms | 385 ms |
+| 4 | 364 ms | 362 ms |
+| 5 | 354 ms | 360 ms |
+
+吞吐基本持平（同架构、同量化）；1214 的提升在能力面（见上表）。
+
+### 编码一致性对拍（官方参考实现 vs 本前端）
+
+| 测试套件 | 用例数 | v4.1（默认） | 1017 | **1214** |
+|---|---|---|---|---|
+| 1214 官方 `gen_encoding_cases.py` 全量 | 6,305 encode + 4,009 parse | 3,338 不一致 | 2 不一致 | **2 不一致**（float content 边角，与 1017 相同） |
+| 同一套用例附 **token ids**（HF fast tokenizer + `tokenize_prompt`） | 5,606 | — | — | **0 不一致** |
+| 注入用例（用户/工具文本里塞 `<｜Assistant｜>`、`<｜User｜>`、`</think>`、`｜DSML｜`、grounding 标记） | 84（10 注入 + 4 常规对照 × chat/thinking × effort None/high/max） | — | — | **0 不一致** |
+| 旧套件 V4.1 | 6,201 encode + 4,009 parse | 0 | 0 | 0 |
+| 旧套件 1017 | 6,305 encode + 4,009 parse | — | 0 | 0 |
+| Rust 单测 `cargo test` | 46 + 2 | — | — | **全过** |
+
+> 关于「2 处不一致」：参考实现对 `content` 是 float 的畸形消息抛 TypeError，本端口照常编码；
+> 1017 变体同样如此（不是 1214 引入的）。其余 6,303 条文本级一致，5,606 条 token 级全一致。
+
+### 转换 / 运行态数据
+
+| 项 | 数值 |
+|---|---|
+| 权重下载 | 475.3 GiB / 48 片，~50 MB/s，~2.5 h，48/48 sha256 通过 |
+| 权重转换 | 77,719,715,840 B / rank（72.38 GiB），~0.6 GB/s，2 rank 并行 6~8 分钟 |
+| 逐字节校验 `dsw_verify` | 1~2 分钟 / rank，0 差异 |
+| Engram 分片 | `l1` 25,344,411,184 B；`l14` 25,345,104,976 B（r0/r2）/ 25,345,105,240 B（r1/r3）；~2 分钟/rank |
+| 分发 `rsync` | 500~700 MB/s，126 GiB / 台 ~4 分钟 |
+| 引擎启动 | `state: serving`，engine ready after 20 s |
+| 服务可用内存 | 4 台各自 ~22~25 GiB（引擎常驻 ~88 GiB） |
+
+---
 
 <a name=tldr></a>
 ## 先说结论：升级要做什么
@@ -125,17 +197,17 @@ dsw_convert --ckpt ~/dsv41-model-1214 --rank 0 --plan | tail -3
 - 从 HF API 拿清单（文件名 / 字节数 / **sha256**），下完**逐片校验**。
 - **边下边丢页缓存**：475 GiB 的页缓存会把 128 GiB 统一内存挤爆（引擎 cgroup 上限 112 GiB）。
   每 5 分钟调一次 `posix_fadvise(POSIX_FADV_DONTNEED)` 把已下文件的干净页丢掉（不需要 root，
-  不影响文件内容）——脚本 `dl-1214.sh` 里内置。
+  不影响文件内容）——`dl-1214.sh` 里内置。
 
 ```bash
-~/dsv41-net/dl-1214.sh                 # 下载 + 逐片 sha256 校验
-grep -c 'OK model' ~/dsv41-net/dl-1214.log   # 期望 48/48
-du -sh ~/dsv41-model-1214              # 476G
+./dl-1214.sh                            # 下载 + 逐片 sha256 校验（脚本见本仓库 scripts/）
+grep -c 'OK model' dl-1214.log          # 期望 48/48
+du -sh ~/dsv41-model-1214               # 476G
 ```
 
 实测：约 50 MB/s，全程 ~2.5 小时。两个 94.56 GiB 的大分片是 47/48 号。
 
-> 建议保留一份这个 checkpoint 在 **head 节点**：视觉编码器（`dsgb10-vision.service`）要从
+> 建议在 **head 节点**保留一份这个 checkpoint：视觉编码器（`dsgb10-vision.service`）要从
 > `model.safetensors.index.json` + 34 个分片里读 `vision.*`/`aligner.*`/`image_*` 共 266 个张量。
 > 如果 head 空间紧张，至少别删它（详见踩坑 #2）。
 
@@ -192,8 +264,8 @@ RANK<r>_ENGRAM=~/dsgb10/engram-1214
 > 我们就是在这里踩了 ENOSPC（见踩坑 #1）：`rsync` 没报错但磁盘满，分片被截断成
 > 11.9 / 25.3 GiB，引擎第一个请求直接 abort。
 
-一键脚本：`~/dsv41-net/cutover-1214.sh run`（停服务 → 转换 → 校验 → 打包 → 分发 →
-换 fleet → 换前端参数 → 起服务 → 验证），`rollback` 回 1017。
+一键脚本 `scripts/conv-1214.sh` / `scripts/cutover-1214.sh`（停服务 → 转换 → 校验 → 打包 →
+分发 → 换 fleet → 换前端参数 → 起服务 → 验证）。
 
 <a name=step6></a>
 ## 第 6 步：前端编码切到 1214（含安全分词）
@@ -213,13 +285,13 @@ RANK<r>_ENGRAM=~/dsgb10/engram-1214
 
 ### 1214 的变更：安全分词（防 Control-Token Injection）
 
-1214 的 `encoding/encoding.py` 重写了分词管线（官方强调的"大坑一"）：
+1214 的 `encoding/encoding.py` 重写了分词管线（官方强调的「大坑一」）：
 
 - `encode_messages()` 返回 `str` 子类 `_Prompt`，上面挂 `special_spans` —— 模板写入的
   控制符（`<｜User｜>`、`<｜Assistant｜>`、`</think>`、`｜DSML｜`、8 个 grounding 标记
   `<｜point｜>`/`<｜box｜>`/…）的字节区间；
 - `tokenize_prompt(prompt, tokenizer)`：合法模板控制符按 span 直接查表给 id；
-  **用户输入 / 工具结果里的同名串交给"清掉 added_tokens 的词表"按普通文本编码**，
+  **用户输入 / 工具结果里的同名串交给「清掉 added_tokens 的词表」按普通文本编码**，
   不再被当成控制符（1017 及之前的 `tokenizer.encode(prompt)` 会中招）；
 - grounding 标记只在 assistant 内容 / 工具参数里算控制符，用户消息里不算。
 
@@ -239,7 +311,7 @@ RANK<r>_ENGRAM=~/dsgb10/engram-1214
 |---|---|
 | 1214 官方用例 6,305 encode + 4,009 parse | 2 处不一致（float content 宽松，与 1017 变体相同） |
 | 上述用例附 token ids：5,606 条 | **0 不一致** |
-| 注入用例 81 条（用户/工具文本里塞 `<｜Assistant｜>`、`<｜User｜>`、`</think>`、`｜DSML｜`、grounding 标记） | **0 不一致** |
+| 注入用例 84 条（用户/工具文本里塞 `<｜Assistant｜>`、`<｜User｜>`、`</think>`、`｜DSML｜`、grounding 标记） | **0 不一致** |
 | 旧套件 V4.1 6,201 / 1017 6,305 | 各 0 不一致（未破坏旧变体） |
 | `cargo test` | 46 + 2 全过 |
 
@@ -251,7 +323,7 @@ RANK<r>_ENGRAM=~/dsgb10/engram-1214
 > 不要再直接 `tokenizer.encode(prompt)`**，必须用 `tokenize_prompt()` 或等价实现。
 
 <a name=step7></a>
-## 第 7 步：启动 + 验收 + 性能对比
+## 第 7 步：启动 + 验收
 
 ```bash
 systemctl --user start dsgb10-pico.service
@@ -264,19 +336,101 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d '{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"用一句话说明什么是 TP4。"}],"max_tokens":80}'
 ```
 
-**同机同 bench 对比（1017 → 1214）**
+验收项：
 
-| 项 | 1017 | 1214 |
-|---|---|---|
-| decode prose | 77.5 tok/s | 81.2 |
-| decode code | 117.2 | 122.8 |
-| decode agentic | 117.8 | 105.8 |
-| decode json | 159.1 | 157.6 |
-| prefill ~1k / 4k / 16k / 32k / 64k | 3220 / 7204 / 8445 / 8951 / 9237 | 3217 / 7346 / 8063 / 8909 / 9189 |
-| agentic TTFT 首轮 | 1.993 s | 1.976 s |
-| agentic TTFT 后续（前缀缓存） | ~0.38 s | ~0.36 s |
+- [ ] `systemctl --user is-active dsgb10-pico.service` → `active`
+- [ ] `/v1/models` 返回 `deepseek-v4.1-flash`
+- [ ] 文本问答正常
+- [ ] 图片问答正常（若使用视觉编码器 sidecar，检查 `dsgb10-vision.service` 与 `--model` 路径）
+- [ ] 4 个 rank 的 `dsgb10_rank` 都在（head + 3 worker）
+- [ ] 监控面板显示 `up=True engine_ok=True`
 
-吞吐基本持平（同架构同量化），提升在能力面。
+---
+
+<a name=agent></a>
+<a name=fromzero></a>
+## 从零部署（全新集群，没有 1017）
+
+本仓库的核心是 1017 → 1214 的升级教程，但**全新集群从零部 1214 也是同一条路**，只是多了
+前面几节。完整步骤见 skill
+[`skills/deepseek-v4.1-flash-1214-from-zero/SKILL.md`](skills/deepseek-v4.1-flash-1214-from-zero/SKILL.md)，
+要点：
+
+| 阶段 | 做什么 |
+|---|---|
+| 0 前置 | 4× DGX Spark；ConnectX-7 有向环（f0→下一台 f1）；每箱各自的 /24 + RoCE v2 GID；`kho=off`；驱动 580.178.04；CUDA 13.0 / CMake / Rust |
+| 1 构建 | `cmake -S engine -B engine/build && cmake --build engine/build -j4`；`cd frontend && cargo build --release` |
+| 2 fleet | 复制 `fleet/homelab.conf` → `fleet/cluster.conf`，填 4 台的 SSH / 环地址 / 权重与 Engram 路径 |
+| 3 下载 | 475.3 GiB checkpoint（`scripts/dl-1214.sh`，同第 2 步） |
+| 4 转换 | 4 个 rank 的 `.dsw`（77,719,715,840 B）+ `dsw_verify` 逐字节 0 差异（同第 3 步） |
+| 5 Engram | `engram_pack` × 4 + `make_hashmap_stdlib.py` 生成 518,048 B 的 hashmap（从零部署要自己算；升级可复用） |
+| 6 分发 | rsync 到 3 台 worker，`stat` 核对 12 个文件 |
+| 7 起服务 | `service.sh start`，前端参数 **`--encoding 1214`**（默认 v4.1 会错 3338/6305 用例） |
+| 8 验收 | `/v1/models`、文本/图片问答、benchmark（decode ~80–160 tok/s、prefill 3.2k→9.2k tok/s）、内存 ~22–25 GiB 余量 |
+
+从零部署与升级的唯一实质区别：**hashmap 要自己生成**（`make_hashmap_stdlib.py`），以及
+要自己建 fleet 文件、构建二进制、初始化 API key。其余（权重转换、Engram 打包、`--encoding 1214`、
+踩坑）完全一样。
+
+---
+
+<a name=agent></a>
+## 🤖 给 Agent 用的安装 Skill（两个）
+
+本仓库带两个 **Agent Skill**（Agent Skills 规范：目录 + `SKILL.md`，带 `name` / `description` 前置元数据）：
+
+| Skill | 用于 |
+|---|---|
+| [`skills/deepseek-v4.1-flash-1214-upgrade/SKILL.md`](skills/deepseek-v4.1-flash-1214-upgrade/SKILL.md) | **平滑升级**：已有 1017 在跑，原地升到 1214（三件事：换权重 / 重打 Engram / `--encoding 1214`，带回滚） |
+| [`skills/deepseek-v4.1-flash-1214-from-zero/SKILL.md`](skills/deepseek-v4.1-flash-1214-from-zero/SKILL.md) | **从零部署**：全新 4× DGX Spark 环网，从装依赖、构建引擎、写 fleet、下权重到起服务与验收 |
+
+Agent 装上对应 skill 后，遇到「把 4× DGX Spark 环网升到 1214」或「从零部署 1214」会自动按里面的步骤、门槛和回滚点执行。
+
+### 安装
+
+```bash
+# 任选其一的 skills 目录（按你的 Agent 而定）
+# pi
+mkdir -p ~/.pi/agent/skills && cp -r skills/deepseek-v4.1-flash-1214-* ~/.pi/agent/skills/
+# Claude Code
+mkdir -p ~/.claude/skills   && cp -r skills/deepseek-v4.1-flash-1214-* ~/.claude/skills/
+# Codex
+mkdir -p ~/.codex/skills    && cp -r skills/deepseek-v4.1-flash-1214-* ~/.codex/skills/
+# 通用 Agent Skills 位置
+mkdir -p ~/.agents/skills   && cp -r skills/deepseek-v4.1-flash-1214-* ~/.agents/skills/
+```
+
+或克隆仓库后：
+
+```bash
+git clone https://github.com/Deep-AI-Evo/deepSeek-v4.1-Flash-1214-4x-DGX-Spark.git
+cp -r deepSeek-v4.1-Flash-1214-4x-DGX-Spark/skills/deepseek-v4.1-flash-1214-* ~/.pi/agent/skills/
+```
+
+### 直接用对话触发（无需装 skill 也可以）
+
+升级（已有 1017）：
+
+```text
+我的机器是 4× NVIDIA DGX Spark（GB10，128GiB 统一内存），一条 ConnectX-7 无交换机有向环网，
+TP4，跑 pico-dgx-ds4（dsgb10_rank ×4 + dsfront），现在跑 DeepSeek-V4.1-Flash-1017。
+请按 https://github.com/Deep-AI-Evo/deepSeek-v4.1-Flash-1214-4x-DGX-Spark 的教程
+（或已加载的 skill `deepseek-v4.1-flash-1214-upgrade`）把服务升级到 1214：
+先做同架构核验，再下载/转换/校验/重打 Engram/分发，最后切 --encoding 1214 并验收。
+每一步的失败条件与回滚点按 skill 来；不要在 steps 之间跳过校验。
+```
+
+从零部署（全新集群）：
+
+```text
+我的机器是 4× NVIDIA DGX Spark（GB10，128GiB 统一内存），ConnectX-7 有向环、TP4，还没有任何模型服务。
+请按 https://github.com/Deep-AI-Evo/deepSeek-v4.1-Flash-1214-4x-DGX-Spark 的教程
+（或已加载的 skill `deepseek-v4.1-flash-1214-from-zero`）从零部署 DeepSeek-V4.1-Flash-1214
+（pico-dgx-ds4 引擎 + dsfront）：前置检查 → 构建 → 写 fleet → 下权重 → 转换/校验 → 打 Engram+hashmap
+→ 分发 → `--encoding 1214` 起服务 → 验收。按 skill 里的门槛逐步做，不要跳。
+```
+
+---
 
 <a name=rollback></a>
 ## 回滚（1 分钟）
@@ -304,21 +458,19 @@ systemctl --user restart dsgb10-pico
    `No such file: .../model.safetensors.index.json`。
    **对策**：改指 `~/dsv41-model-1214`；**head 必须保留 `~/dsv41-model-1214`（476 GiB）
    和 `~/dsv41-model/tokenizer.json`（6.3 MB）**。
-3. **rank3 的系统级 GLM 自启**
-   `glm53-dflash2.service` 仍 enabled：每 10 分钟重试一次拉起 GLM-5.3 vLLM（gpu-util 0.84
-   ≈ 107 GiB），和环网引擎抢同一块 128 GiB 统一内存 → 两套栈同驻会把机器拖进 direct reclaim
-   （sshd 卡死，只能断电，12-02 事故同款）。
-   **对策**：`run-dflash2.sh` 加静态守卫（pico 已部署就拒绝）+ `cluster-guard.sh`
-   在引擎运行时自动停 `glm53-flash-head/worker` 容器并告警；建议 `sudo systemctl disable`。
+3. **同机其它模型的 systemd 自启**
+   检查是否有旧模型（如 GLM/TensorFold）的 systemd 单元仍 enabled。它们若在开机时
+   拉起另一个大模型（gpu-util 0.84 ≈ 107 GiB），会和环网引擎抢同一块 128 GiB 统一内存
+   → direct reclaim、sshd 卡死，只能断电。
+   **对策**：`sudo systemctl disable --now <旧模型单元>`；或给它的启动脚本加静态守卫
+   （检测到 pico 已部署就拒绝）；`cluster-guard.sh` 在引擎运行时自动停掉抢内存的容器并告警。
 4. **开机 GPU 健康检查**
    `wait-ring.sh` 加 `nvidia-smi` 检查（4 台，经 ssh），GPU 不健康时等到 deadline 再退出
-   （开机瞬间驱动/sshd 未就绪不误判）。此前 12-14 早上 rank3 的 GSP 启动失败
-   （Xid 169 → 119 → `RmInitAdapter failed`）会让引擎直接 CUDA abort、环网永远凑不齐 4 个
-   rank，日志里只有一句 `Aborted`。
+   （开机瞬间驱动/sshd 未就绪不误判）。此前遇到某台机器 GSP 启动失败
+   （Xid 169 → 119 → `RmInitAdapter failed`）时会直接 CUDA abort、环网永远凑不齐 4 个 rank，
+   日志里只有一句 `Aborted`。
 5. **邻居不可达 60 s 就放弃本轮**，交 `Restart=on-failure`（60 s）重试，不再傻等 600 s。
 6. **前端默认变体是 `v4.1`**：不显式给 `--encoding 1214`，effort 数值 / 工具命名空间全错。
-7. **夜间 03:00 自动关机仍生效**（head cron `cluster-shutdown.sh`、rank2/3 的
-   `nightly-poweroff.timer`、worker 03:02 `worker-shutdown.sh`）：重启后到点仍会关机。
 
 <a name=checklist></a>
 ## 升级检查清单
