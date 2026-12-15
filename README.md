@@ -1,9 +1,10 @@
 <div align="center">
 
-# DeepSeek-V4.1-Flash-1214 升级教程
+# DeepSeek-V4.1-Flash-1214 升级与部署教程<br/>Upgrade & Deployment Guide
 
-**从 1017 平滑升级到 1214 —— 4× DGX Spark TP4 环网 · pico-dgx-ds4**
-**权重零改 · 引擎不重编译 · 1 分钟回滚**
+**从 1017 平滑升级，或全新集群从零部署 —— 4× DGX Spark TP4 环网 · pico-dgx-ds4**
+**Upgrade from 1017 in place, or deploy from scratch — 4× DGX Spark TP4 ring · pico-dgx-ds4**
+**权重零改 · 引擎不重编译 · 1 分钟回滚 / Weights untouched · engine not rebuilt · 1-minute rollback**
 
 [![Model](https://img.shields.io/badge/🤗%20Model-DeepSeek--V4.1--Flash--1214-blue)](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
 [![Previous](https://img.shields.io/badge/Previous-DeepSeek--V4.1--Flash--1017-lightgrey)](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
@@ -11,7 +12,7 @@
 [![Stack](https://img.shields.io/badge/Stack-pico--dgx--ds4-8a2be2)](https://github.com/Picom-code/pico-dgx-ds4)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey)](LICENSE)
 
-### 🌐 **[Switch to English](README.en.md)**
+### 🌐 **[English Version](README.en.md)** · [中文版](README.md)
 
 </div>
 
@@ -51,9 +52,17 @@
 | OSWorld V2.1 | 74.9 | **83.3** |
 | THU-ResearchMath | 42.7 | **65.7** |
 
-本教程记录在一套已经在跑 1017 的 **4× DGX Spark（GB10）无交换机 ConnectX-7 环网、TP4、
-pico-dgx-ds4 引擎 + dsfront 前端** 上，把它原地升到 1214 的完整过程：
-要改什么、哪些不用改、实测数据、以及踩过的全部坑。
+本文覆盖**两种落地路径**（都以 **4× DGX Spark（GB10）无交换机 ConnectX-7 环网、TP4、
+pico-dgx-ds4 引擎 + dsfront 前端** 为目标集群）：
+
+| 你的起点 | 走哪条路 | Agent Skill |
+|---|---|---|
+| **已有 1017 在跑**（平滑升级） | 只需做三件事：换权重 / 重打 Engram / `--encoding 1214`，可 1 分钟回滚 | `deepseek-v4.1-flash-1214-upgrade` |
+| **全新集群、什么都没有**（从零部署） | 前置检查 → 构建 → 写 fleet → 下权重 → 转换校验 → Engram+hashmap → 分发 → 起服务 → 验收 | `deepseek-v4.1-flash-1214-from-zero` |
+
+两条路共用的部分（权重下载/转换/校验、Engram 打包、`--encoding 1214`、踩坑）在下面第 1–7 步；
+从零部署额外需要的前置步骤、构建和 hashmap 生成见 [从零部署](#fromzero) 与
+[from-zero skill](skills/deepseek-v4.1-flash-1214-from-zero/SKILL.md)。
 
 > 如果你用的是 vLLM / SGLang / MiaAI-Lab kit，这套「权重 + Engram + 编码」的流程同样适用，
 > 只是引擎侧的启动参数由各自的栈负责。

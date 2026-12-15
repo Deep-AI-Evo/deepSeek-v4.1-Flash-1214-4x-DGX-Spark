@@ -1,9 +1,10 @@
 <div align="center">
 
-# DeepSeek-V4.1-Flash-1214 Upgrade Guide
+# DeepSeek-V4.1-Flash-1214 Upgrade & Deployment Guide<br/>DeepSeek-V4.1-Flash-1214 升级与部署教程
 
-**Upgrade from 1017 to 1214 in place — 4× DGX Spark TP4 ring · pico-dgx-ds4**
-**Weights untouched · engine not rebuilt · 1-minute rollback**
+**Upgrade from 1017 in place, or deploy from scratch — 4× DGX Spark TP4 ring · pico-dgx-ds4**
+**从 1017 平滑升级，或全新集群从零部署 —— 4× DGX Spark TP4 环网 · pico-dgx-ds4**
+**Weights untouched · engine not rebuilt · 1-minute rollback / 权重零改 · 引擎不重编译 · 1 分钟回滚**
 
 [![Model](https://img.shields.io/badge/🤗%20Model-DeepSeek--V4.1--Flash--1214-blue)](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
 [![Previous](https://img.shields.io/badge/Previous-DeepSeek--V4.1--Flash--1017-lightgrey)](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
@@ -11,7 +12,7 @@
 [![Stack](https://img.shields.io/badge/Stack-pico--dgx--ds4-8a2be2)](https://github.com/Picom-code/pico-dgx-ds4)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey)](LICENSE)
 
-### 🌐 **[切到中文版](README.md)**
+### 🌐 **[中文版](README.md)** · [English](README.en.md)
 
 </div>
 
@@ -51,9 +52,18 @@ a minor update over 1017 with big gains on coding-agent and computer-use benchma
 | OSWorld V2.1 | 74.9 | **83.3** |
 | THU-ResearchMath | 42.7 | **65.7** |
 
-This is a record of upgrading an already-running 1017 deployment
-(**4× DGX Spark (GB10), switchless ConnectX-7 ring, TP4, pico-dgx-ds4 engine + dsfront front-end**)
-in place to 1214: what to change, what not to change, the measurements, and all the pitfalls.
+This guide covers **two paths** to the same target cluster
+(**4× DGX Spark (GB10), switchless ConnectX-7 ring, TP4, pico-dgx-ds4 engine + dsfront**):
+
+| Your starting point | Which path | Agent Skill |
+|---|---|---|
+| **A 1017 deployment is already serving** (in-place upgrade) | three things only: weights / Engram / `--encoding 1214`, 1-minute rollback | `deepseek-v4.1-flash-1214-upgrade` |
+| **Fresh cluster, nothing installed** (from zero) | prerequisites → build → fleet file → download → convert/verify → Engram+hashmap → distribute → start → acceptance | `deepseek-v4.1-flash-1214-from-zero` |
+
+What both paths share (download/convert/verify the weights, Engram packing, `--encoding 1214`,
+the pitfalls) is in Steps 1–7 below; the extra steps a fresh cluster needs (prerequisites, build,
+hashmap) are in [from-zero](#fromzero) and the
+[from-zero skill](skills/deepseek-v4.1-flash-1214-from-zero/SKILL.md).
 
 > If you run vLLM / SGLang / the MiaAI-Lab kit instead, the same "weights + Engram + encoding"
 > procedure applies; only the engine-side launch flags are up to your stack.
